@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { Chart, registerables } from 'chart.js';
+  import { Chart, BarController, CategoryScale, LinearScale, BarElement, Title, Legend, Tooltip } from 'chart.js';
   import { onDestroy } from 'svelte';
+  import { theme } from '$lib/stores';
   import type { Activity } from '$lib/types';
   import { m } from '../paraglide/messages.js';
 
-  Chart.register(...registerables);
+  // C6: Register only the components we use (not all of registerables).
+  Chart.register(BarController, CategoryScale, LinearScale, BarElement, Title, Legend, Tooltip);
 
-  type Period = 'all' | 'year' | 'month' | 'week';
+  type Period = 'last12Weeks' | 'year' | 'month' | 'week';
 
   let { activities = [], events = [] }: {
     activities?: Activity[];
@@ -15,8 +17,8 @@
 
   let activityFilter: number | null = $state(null);
   let chartType: 'volume' | 'timeOfDay' = $state('volume');
-  let timePeriod: Period = $state<Period>('all');
-  let timeOffset: number = $state(0); // 0 = current period, -1 = previous period, etc.
+  let timePeriod: Period = $state<Period>('last12Weeks');
+  let timeOffset: number = $state(0);
 
   let volumeChartCanvas: HTMLCanvasElement = $state()!;
   let timeOfDayChartCanvas: HTMLCanvasElement = $state()!;
@@ -37,7 +39,6 @@
     timeOffset = 0;
   }
 
-  // Reset offset when period changes
   $effect(() => {
     timePeriod;
     timeOffset = 0;
@@ -52,11 +53,25 @@
     return acc;
   }, {} as Record<number, string>));
 
-  // ---- Pure helpers (hoisted, no per-render allocation) ----
+  // ---- Theme-aware colors (C1) ----
+  let chartColors = $derived.by(() => {
+    $theme; // recompute when theme changes
+    if (typeof document === 'undefined') {
+      return { text: '#666', grid: 'rgba(0,0,0,0.08)' };
+    }
+    const style = getComputedStyle(document.body);
+    const fg = style.color || '#666';
+    // Derive a subtle gridline color from the border variable.
+    const borderHsl = style.getPropertyValue('--border').trim();
+    const grid = borderHsl ? `hsl(${borderHsl} / 0.4)` : 'rgba(0,0,0,0.08)';
+    return { text: fg, grid };
+  });
+
+  // ---- Pure helpers (hoisted) ----
   function getMonday(date: Date): Date {
     const d = new Date(date);
     const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1); // Adjust when day is Sunday
+    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
     d.setDate(diff);
     d.setHours(0, 0, 0, 0);
     return d;
@@ -72,64 +87,62 @@
     } else if (period === 'year') {
       ref.setFullYear(now.getFullYear() + offset);
     } else {
-      ref.setDate(now.getDate() + offset * 7); // 'all' navigates by weeks
+      ref.setDate(now.getDate() + offset * 7);
     }
     return ref;
   }
 
-  // ---- Memoized chart data (computed once per dependency change) ----
+  const pad = (n: number) => n.toString().padStart(2, '0');
+
+  // C5: Shared "is event in selected period?" logic — no more duplication.
+  function inPeriod(d: Date, period: Period, ref: Date): boolean {
+    if (period === 'year') {
+      return d.getFullYear() === ref.getFullYear();
+    }
+    if (period === 'month') {
+      return d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth();
+    }
+    if (period === 'week') {
+      const monday = getMonday(ref);
+      const sunday = new Date(monday);
+      sunday.setDate(monday.getDate() + 6);
+      sunday.setHours(23, 59, 59, 999);
+      return d >= monday && d <= sunday;
+    }
+    // last12Weeks
+    const monday12WeeksAgo = getMonday(ref);
+    monday12WeeksAgo.setDate(monday12WeeksAgo.getDate() - 11 * 7);
+    const sundayRefWeek = new Date(getMonday(ref));
+    sundayRefWeek.setDate(sundayRefWeek.getDate() + 6);
+    sundayRefWeek.setHours(23, 59, 59, 999);
+    return d >= monday12WeeksAgo && d <= sundayRefWeek;
+  }
+
+  // ---- Memoized chart data ----
   let refDate = $derived(computeRefDate(timePeriod, timeOffset));
 
   let volumeData = $derived.by(() => {
-    // touch tracked deps explicitly
     filteredEvents.length;
     timePeriod;
     timeOffset;
     const period = timePeriod;
-    const events = filteredEvents;
+    const evs = filteredEvents;
     const ref = refDate;
 
     const volumeMap = new Map<string, number>();
-    const pad = (n: number) => n.toString().padStart(2, '0');
-
-    for (const event of events) {
+    for (const event of evs) {
       const d = new Date(event.timestamp);
-      let key = '';
-      let include = false;
-
+      if (!inPeriod(d, period, ref)) continue;
+      let key: string;
       if (period === 'year') {
-        if (d.getFullYear() === ref.getFullYear()) {
-          key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
-          include = true;
-        }
-      } else if (period === 'month') {
-        if (d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth()) {
-          key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-          include = true;
-        }
-      } else if (period === 'week') {
-        const monday = getMonday(ref);
-        const sunday = new Date(monday);
-        sunday.setDate(monday.getDate() + 6);
-        sunday.setHours(23, 59, 59, 999);
-        if (d >= monday && d <= sunday) {
-          key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-          include = true;
-        }
+        key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+      } else if (period === 'month' || period === 'week') {
+        key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
       } else {
-        const monday12WeeksAgo = getMonday(ref);
-        monday12WeeksAgo.setDate(monday12WeeksAgo.getDate() - 11 * 7);
-        const sundayRefWeek = new Date(getMonday(ref));
-        sundayRefWeek.setDate(sundayRefWeek.getDate() + 6);
-        sundayRefWeek.setHours(23, 59, 59, 999);
-        if (d >= monday12WeeksAgo && d <= sundayRefWeek) {
-          const em = getMonday(d);
-          key = `${em.getFullYear()}-${pad(em.getMonth() + 1)}-${pad(em.getDate())}`;
-          include = true;
-        }
+        const em = getMonday(d);
+        key = `${em.getFullYear()}-${pad(em.getMonth() + 1)}-${pad(em.getDate())}`;
       }
-
-      if (include) volumeMap.set(key, (volumeMap.get(key) || 0) + event.count);
+      volumeMap.set(key, (volumeMap.get(key) || 0) + event.count);
     }
 
     const sortedData: { date: string; reps: number }[] = [];
@@ -175,62 +188,79 @@
     timePeriod;
     timeOffset;
     const period = timePeriod;
-    const events = filteredEvents;
+    const evs = filteredEvents;
     const ref = refDate;
 
     const counts = new Array(24).fill(0);
-    for (const event of events) {
+    for (const event of evs) {
       const d = new Date(event.timestamp);
-      let include = false;
-
-      if (period === 'year') {
-        include = d.getFullYear() === ref.getFullYear();
-      } else if (period === 'month') {
-        include = d.getFullYear() === ref.getFullYear() && d.getMonth() === ref.getMonth();
-      } else if (period === 'week') {
-        const monday = getMonday(ref);
-        const sunday = new Date(monday);
-        sunday.setDate(monday.getDate() + 6);
-        sunday.setHours(23, 59, 59, 999);
-        include = d >= monday && d <= sunday;
-      } else {
-        const monday12WeeksAgo = getMonday(ref);
-        monday12WeeksAgo.setDate(monday12WeeksAgo.getDate() - 11 * 7);
-        const sundayRefWeek = new Date(getMonday(ref));
-        sundayRefWeek.setDate(sundayRefWeek.getDate() + 6);
-        sundayRefWeek.setHours(23, 59, 59, 999);
-        include = d >= monday12WeeksAgo && d <= sundayRefWeek;
+      if (inPeriod(d, period, ref)) {
+        counts[d.getHours()] += event.count;
       }
-
-      if (include) counts[d.getHours()] += event.count;
     }
     return counts;
   });
 
+  // C8: Empty-state detection
+  let hasVolumeData = $derived(volumeData.some((r) => r.reps > 0));
+  let hasTimeOfDayData = $derived(timeOfDayData.some((c) => c > 0));
+
+  // C4: Period descriptor for titles
+  let periodLabel = $derived.by(() => {
+    const ref = refDate;
+    if (timePeriod === 'week') {
+      const monday = getMonday(ref);
+      const sunday = new Date(monday);
+      sunday.setDate(monday.getDate() + 6);
+      const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+      return `${monday.toLocaleDateString(undefined, opts)} - ${sunday.toLocaleDateString(undefined, opts)}`;
+    }
+    if (timePeriod === 'month') {
+      return ref.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    }
+    if (timePeriod === 'year') {
+      return `${ref.getFullYear()}`;
+    }
+    return $m.last12Weeks;
+  });
+
   function baseOptions(titleText: string): any {
+    const colors = chartColors;
     return {
       responsive: true,
       maintainAspectRatio: false,
+      color: colors.text,
       scales: {
-        x: { beginAtZero: true, stacked: true, ticks: { font: { size: 16 } } },
-        y: { beginAtZero: true, stacked: true, ticks: { font: { size: 16 } } },
+        x: {
+          beginAtZero: true,
+          stacked: true,
+          ticks: { color: colors.text, font: { size: 16 } },
+          grid: { color: colors.grid },
+        },
+        y: {
+          beginAtZero: true,
+          stacked: true,
+          ticks: { color: colors.text, font: { size: 16 } },
+          grid: { color: colors.grid },
+        },
       },
       plugins: {
-        title: { display: true, text: titleText, font: { size: 20, weight: 'bold' } },
-        legend: { labels: { font: { size: 16 } } },
+        title: { display: true, text: titleText, color: colors.text, font: { size: 20, weight: 'bold' } },
+        legend: { labels: { color: colors.text, font: { size: 16 } } },
       },
     };
   }
 
   $effect(() => {
     if (chartType !== 'volume' || !volumeChartCanvas) return;
-    timePeriod; timeOffset; filteredEvents.length; activityFilter;
+    timePeriod; timeOffset; filteredEvents.length; activityFilter; $theme;
     const data = volumeData;
     const totalReps = data.reduce((s, r) => s + r.reps, 0);
     const labels = data.map((r) => r.date);
     const values = data.map((r) => r.reps);
     const label = `${$m.totalReps} (${totalReps})`;
-    const title = `${activityFilter ? allActivityNames[activityFilter] : $m.allActivities} - ${$m.workoutVolumeTitle}`;
+    const activityName = activityFilter ? allActivityNames[activityFilter] : $m.allActivities;
+    const title = `${activityName} - ${$m.workoutVolumeTitle} (${periodLabel})`;
 
     if (!volumeChart) {
       volumeChart = new Chart(volumeChartCanvas, {
@@ -251,19 +281,27 @@
       volumeChart.data.labels = labels;
       volumeChart.data.datasets[0].data = values;
       volumeChart.data.datasets[0].label = label;
+      const colors = chartColors;
       (volumeChart.options.plugins as any).title.text = title;
+      (volumeChart.options.plugins as any).title.color = colors.text;
+      (volumeChart.options.plugins as any).legend.labels.color = colors.text;
+      (volumeChart.options.scales as any).x.ticks.color = colors.text;
+      (volumeChart.options.scales as any).y.ticks.color = colors.text;
+      (volumeChart.options.scales as any).x.grid.color = colors.grid;
+      (volumeChart.options.scales as any).y.grid.color = colors.grid;
       volumeChart.update();
     }
   });
 
   $effect(() => {
     if (chartType !== 'timeOfDay' || !timeOfDayChartCanvas) return;
-    timePeriod; timeOffset; filteredEvents.length; activityFilter;
+    timePeriod; timeOffset; filteredEvents.length; activityFilter; $theme;
     const data = timeOfDayData;
     const totalReps = data.reduce((s, c) => s + c, 0);
     const labels = Array.from({ length: 24 }, (_, i) => `${i}:00`);
     const label = `${$m.repsPerEvent} (${totalReps})`;
-    const title = `${activityFilter ? allActivityNames[activityFilter] : $m.allActivities} - ${$m.timeOfDayTitle}`;
+    const activityName = activityFilter ? allActivityNames[activityFilter] : $m.allActivities;
+    const title = `${activityName} - ${$m.timeOfDayTitle} (${periodLabel})`;
 
     if (!timeOfDayChart) {
       timeOfDayChart = new Chart(timeOfDayChartCanvas, {
@@ -283,7 +321,14 @@
     } else {
       timeOfDayChart.data.datasets[0].data = data;
       timeOfDayChart.data.datasets[0].label = label;
+      const colors = chartColors;
       (timeOfDayChart.options.plugins as any).title.text = title;
+      (timeOfDayChart.options.plugins as any).title.color = colors.text;
+      (timeOfDayChart.options.plugins as any).legend.labels.color = colors.text;
+      (timeOfDayChart.options.scales as any).x.ticks.color = colors.text;
+      (timeOfDayChart.options.scales as any).y.ticks.color = colors.text;
+      (timeOfDayChart.options.scales as any).x.grid.color = colors.grid;
+      (timeOfDayChart.options.scales as any).y.grid.color = colors.grid;
       timeOfDayChart.update();
     }
   });
@@ -321,7 +366,7 @@
         <button onclick={() => timePeriod = 'week'} disabled={timePeriod === 'week'}>{$m.week}</button>
         <button onclick={() => timePeriod = 'month'} disabled={timePeriod === 'month'}>{$m.month}</button>
         <button onclick={() => timePeriod = 'year'} disabled={timePeriod === 'year'}>{$m.year}</button>
-        <button onclick={() => timePeriod = 'all'} disabled={timePeriod === 'all'}>{$m.all}</button>
+        <button onclick={() => timePeriod = 'last12Weeks'} disabled={timePeriod === 'last12Weeks'}>{$m.last12Weeks}</button>
       </div>
     </div>
 
@@ -329,25 +374,44 @@
       <span class="chart-control-label">{$m.navigate}:</span>
       <div class="chart-buttons">
         <button onclick={navigatePrevious}>{$m.previous}</button>
-        <button onclick={resetTimeOffset} disabled={timeOffset === 0}>Current</button>
+        <button onclick={resetTimeOffset} disabled={timeOffset === 0}>{$m.current}</button>
         <button onclick={navigateNext} disabled={timeOffset >= 0}>{$m.next}</button>
       </div>
     </div>
   </div>
 
   {#if chartType === 'volume'}
-    <div class="chart-placeholder" style="height: 300px;">
-      <canvas bind:this={volumeChartCanvas}></canvas>
-    </div>
+    {#if hasVolumeData}
+      <figure role="img" aria-label={`${$m.workoutVolumeTitle} (${periodLabel})`} style="margin:0;">
+        <div class="chart-placeholder" style="height: 300px;">
+          <canvas bind:this={volumeChartCanvas}></canvas>
+        </div>
+      </figure>
+    {:else}
+      <p class="chart-empty">{$m.noDataForPeriod}</p>
+    {/if}
   {:else if chartType === 'timeOfDay'}
-    <div class="chart-placeholder" style="height: 300px;">
-      <canvas bind:this={timeOfDayChartCanvas}></canvas>
-    </div>
+    {#if hasTimeOfDayData}
+      <figure role="img" aria-label={`${$m.timeOfDayTitle} (${periodLabel})`} style="margin:0;">
+        <div class="chart-placeholder" style="height: 300px;">
+          <canvas bind:this={timeOfDayChartCanvas}></canvas>
+        </div>
+      </figure>
+    {:else}
+      <p class="chart-empty">{$m.noDataForPeriod}</p>
+    {/if}
   {/if}
 </div>
 
 <style>
   select {
     font-weight: 400;
+  }
+
+  .chart-empty {
+    text-align: center;
+    padding: 2rem;
+    color: hsl(var(--muted-foreground));
+    font-size: 1.05rem;
   }
 </style>
