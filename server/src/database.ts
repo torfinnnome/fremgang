@@ -10,6 +10,11 @@ export const db = new sqlite3.Database(DBSOURCE, (err) => {
   }
 });
 
+// Enable WAL for better concurrent read/write performance and enforce FK constraints.
+db.configure('busyTimeout', 5000);
+db.run('PRAGMA journal_mode = WAL;');
+db.run('PRAGMA foreign_keys = ON;');
+
 export const initDatabase = () => {
   db.serialize(() => {
     console.log('Initializing database...');

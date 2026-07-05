@@ -17,46 +17,50 @@ const run = (sql: string, params?: any[]) =>
 
 const close = promisify(db.close.bind(db));
 
-// Convert UTC timestamp to local ISO-like with 'T' separator (no timezone suffix),
-// so JS Date parses it as local time across all browsers (incl. Safari).
-function convertUtcToLocal(utcTimestamp: string): string {
-  // Already-migrated local format with space separator: normalize to 'T'
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(utcTimestamp)) {
-    return utcTimestamp.replace(' ', 'T');
+// Convert any legacy timestamp to ISO 8601 UTC (e.g. "2026-07-05T14:30:00.000Z").
+// Rows already in ISO 8601 (ending in 'Z' or carrying an offset) are left unchanged.
+// Legacy "YYYY-MM-DD HH:mm:ss" (space-separated, local) is parsed as local and
+// converted to UTC via toISOString().
+function toIso8601Utc(timestamp: string): string | null {
+  // Already ISO 8601 with timezone: keep as-is.
+  if (/[zZ]$/.test(timestamp) || /[+-]\d{2}:?\d{2}$/.test(timestamp)) {
+    return null;
   }
-  const date = new Date(utcTimestamp);
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  // Legacy space-separated local: normalize to ISO 8601 UTC.
+  const normalized = timestamp.includes(' ') ? timestamp.replace(' ', 'T') : timestamp;
+  const date = new Date(normalized);
+  if (isNaN(date.getTime())) return null;
+  return date.toISOString();
 }
 
 (async () => {
   try {
     const rows = await all("SELECT id, timestamp FROM events");
-    // Migrate UTC timestamps (end with 'Z') and legacy space-separated local timestamps
-    const updates = rows.filter((r) => {
-      const t = r.timestamp;
-      return t.endsWith('Z') || /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(t);
-    });
+    // Only migrate rows not already in ISO 8601 (i.e. legacy space-separated local).
+    const updates: { id: number; timestamp: string }[] = [];
+    for (const r of rows) {
+      const converted = toIso8601Utc(r.timestamp);
+      if (converted) updates.push({ id: r.id, timestamp: converted });
+    }
 
     if (updates.length === 0) {
-      console.log("No UTC timestamps found. Nothing to update.");
+      console.log("No legacy timestamps found. Nothing to update.");
       return;
     }
 
-    console.log(`Updating ${updates.length} rows...`);
+    console.log(`Updating ${updates.length} rows to ISO 8601 UTC...`);
 
     // Start a transaction
     await run("BEGIN TRANSACTION");
 
     for (const row of updates) {
-      const localTimestamp = convertUtcToLocal(row.timestamp);
-      await run("UPDATE events SET timestamp = ? WHERE id = ?", [localTimestamp, row.id]);
+      await run("UPDATE events SET timestamp = ? WHERE id = ?", [row.timestamp, row.id]);
     }
 
     // Commit when done
     await run("COMMIT");
 
-    console.log(`Updated ${updates.length} timestamps successfully.`);
+    console.log(`Updated ${updates.length} timestamps to ISO 8601 UTC successfully.`);
   } catch (err) {
     console.error("Error during migration:", err);
     try {

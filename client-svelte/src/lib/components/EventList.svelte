@@ -57,7 +57,7 @@
   function handleEditClick(event: any) {
     editingEventId = event.id;
     editReps = event.count;
-    editTimestamp = event.timestamp.slice(0, 16).replace(' ', 'T'); // Format for datetime-local input
+    editTimestamp = event.timestamp.slice(0, 16); // ISO 8601 -> datetime-local value
     editActivityId = event.activity_id;
   }
 
@@ -83,7 +83,11 @@
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ activity_id: editActivityId, count: editReps, timestamp: editTimestamp }),
+        body: JSON.stringify({
+          activity_id: editActivityId,
+          count: editReps,
+          timestamp: new Date(editTimestamp).toISOString(), // ISO 8601 UTC
+        }),
       });
 
       if (!response.ok) {

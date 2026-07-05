@@ -387,11 +387,17 @@ app.delete('/api/events/:id', authenticateToken, (req: AuthenticatedRequest, res
 
 if (process.env.NODE_ENV === 'production') {
   const clientBuildPath = path.resolve(__dirname, '../../client-svelte/build');
-  // Serve static files from the Svelte app
-  app.use(express.static(clientBuildPath));
+  // Serve static files from the Svelte app (immutable hashed assets cached 1 year)
+  app.use(express.static(clientBuildPath, {
+    maxAge: '1y',
+    immutable: true,
+    index: false,
+  }));
 
-  // All other GET requests not handled before will return our Svelte app
+  // All other GET requests not handled before will return our Svelte app.
+  // index.html must not be cached so new deploys are picked up immediately.
   app.get(/.*/, (req, res) => {
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(path.join(clientBuildPath, 'index.html'));
   });
 }

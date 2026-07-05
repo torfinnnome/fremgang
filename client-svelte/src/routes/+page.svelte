@@ -102,7 +102,7 @@
       </div>
     {/if}
     <div class="card full-width-card" style="margin-top: 1.5rem;">
-      <ActivityProgress {activities} events={allEvents} on:activityChanged={fetchData} />
+      <ActivityProgress {activities} events={allEvents} onActivityChanged={fetchData} />
     </div>
   {/if}
 </div>

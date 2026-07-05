@@ -1,17 +1,21 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
   import { authFetch } from '$lib/auth';
   import type { Activity, TrainingEvent } from '$lib/types';
   import { m } from '../paraglide/messages.js';
 
-  export let activities: Activity[] = [];
-  export let events: TrainingEvent[] = [];
+  let {
+    activities = [],
+    events = [],
+    onActivityChanged = () => {}
+  }: {
+    activities?: Activity[];
+    events?: TrainingEvent[];
+    onActivityChanged?: () => void;
+  } = $props();
 
-  const dispatch = createEventDispatcher();
-
-  let editingActivityId: number | null = null;
-  let editTargetCount: string = '';
-  let error: string | null = null;
+  let editingActivityId: number | null = $state(null);
+  let editTargetCount: string = $state('');
+  let error: string | null = $state(null);
 
   function linearRegression(data: { x: number, y: number }[]) {
     const n = data.length;
@@ -33,81 +37,101 @@
     return { slope, intercept };
   }
 
-  function calculateEstimatedCompletion(activityId: number) {
-    const eventArray = Array.isArray(events) ? events : (events as any)?.events || [];
-    const activityEvents = eventArray.filter((event: TrainingEvent) => event.activity_id === activityId);
-    if (activityEvents.length < 2) {
-      return null;
-    }
+  type Period = 'all' | 'year' | 'month' | 'week' | 'day';
 
-    const sortedEvents = activityEvents.sort((a: TrainingEvent, b: TrainingEvent) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-    const firstEventDate = new Date(sortedEvents[0].timestamp);
-
-    const cumulativeData: { x: number, y: number }[] = [];
-    let cumulativeReps = 0;
-    sortedEvents.forEach((event: TrainingEvent) => {
-      const eventDate = new Date(event.timestamp);
-      const timeDiff = eventDate.getTime() - firstEventDate.getTime();
-      const daysSinceFirstEvent = Math.ceil(timeDiff / (1000 * 3600 * 24));
-      cumulativeReps += event.count;
-      cumulativeData.push({ x: daysSinceFirstEvent, y: cumulativeReps });
-    });
-
-    const { slope, intercept } = linearRegression(cumulativeData);
-
-    const activity = activities.find(act => act.id === activityId);
-    if (!activity || activity.target_count <= 0) {
-      return null;
-    }
-
-    const totalReps = cumulativeReps;
-    if (activity.target_count - totalReps <= 0) {
-      return $m.goalReached;
-    }
-
-    if (slope <= 0) {
-      return $m.noProgress;
-    }
-
-    const daysToCompletion = (activity.target_count - intercept) / slope;
-
-    const completionDate = new Date(firstEventDate);
-    completionDate.setDate(firstEventDate.getDate() + Math.ceil(daysToCompletion));
-
-    return completionDate.toISOString().slice(0, 10);
-  }
-
-  function calculateProgress(activityId: number, period: 'all' | 'year' | 'month' | 'week' | 'day') {
-    const eventArray = Array.isArray(events) ? events : (events as any)?.events || [];
+  function periodStartDate(period: Period): Date {
     const now = new Date();
-    let startDate = new Date(0);
-
     switch (period) {
       case 'year':
-        startDate = new Date(now.getFullYear(), 0, 1);
-        break;
+        return new Date(now.getFullYear(), 0, 1);
       case 'month':
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        break;
-      case 'week':
+        return new Date(now.getFullYear(), now.getMonth(), 1);
+      case 'week': {
         const day = now.getDay();
         const diff = now.getDate() - day + (day === 0 ? -6 : 1);
-        startDate = new Date(now.setDate(diff));
-        startDate.setHours(0, 0, 0, 0);
-        break;
-      case 'day':
-        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        startDate.setHours(0, 0, 0, 0);
-        break;
-      case 'all':
+        const d = new Date(now);
+        d.setDate(diff);
+        d.setHours(0, 0, 0, 0);
+        return d;
+      }
+      case 'day': {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        d.setHours(0, 0, 0, 0);
+        return d;
+      }
       default:
-        startDate = new Date(0);
-        break;
+        return new Date(0);
+    }
+  }
+
+  // Precompute all per-activity aggregates once per (activities, events, locale) change.
+  let progressByActivity = $derived.by(() => {
+    // Reference $m so this recomputes when locale changes (goalReached/noProgress strings).
+    $m.goalReached;
+    $m.noProgress;
+
+    const eventsByActivity = new Map<number, TrainingEvent[]>();
+    for (const e of events) {
+      const arr = eventsByActivity.get(e.activity_id);
+      if (arr) arr.push(e);
+      else eventsByActivity.set(e.activity_id, [e]);
     }
 
-    return eventArray.filter((event: TrainingEvent) => event.activity_id === activityId && new Date(event.timestamp) >= startDate)
-                 .reduce((sum: number, event: TrainingEvent) => sum + event.count, 0);
-  }
+    const periodStarts: Record<Period, number> = {
+      all: 0,
+      year: periodStartDate('year').getTime(),
+      month: periodStartDate('month').getTime(),
+      week: periodStartDate('week').getTime(),
+      day: periodStartDate('day').getTime(),
+    };
+    const periods: Period[] = ['all', 'year', 'month', 'week', 'day'];
+
+    const result = new Map<number, { progress: Record<Period, number>; estCompletion: string | null }>();
+
+    for (const activity of activities) {
+      const evs = eventsByActivity.get(activity.id) ?? [];
+      const progress: Record<Period, number> = { all: 0, year: 0, month: 0, week: 0, day: 0 };
+
+      for (const e of evs) {
+        const t = new Date(e.timestamp).getTime();
+        for (const p of periods) {
+          if (t >= periodStarts[p]) progress[p] += e.count;
+        }
+      }
+
+      let estCompletion: string | null = null;
+      if (evs.length >= 2 && activity.target_count > 0) {
+        const sorted = [...evs].sort(
+          (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+        );
+        const first = new Date(sorted[0].timestamp);
+        const cum: { x: number; y: number }[] = [];
+        let total = 0;
+        for (const e of sorted) {
+          const d = new Date(e.timestamp);
+          const days = Math.ceil((d.getTime() - first.getTime()) / 86400000);
+          total += e.count;
+          cum.push({ x: days, y: total });
+        }
+        const { slope, intercept } = linearRegression(cum);
+
+        if (activity.target_count - total <= 0) {
+          estCompletion = $m.goalReached;
+        } else if (slope <= 0) {
+          estCompletion = $m.noProgress;
+        } else {
+          const daysToCompletion = (activity.target_count - intercept) / slope;
+          const completionDate = new Date(first);
+          completionDate.setDate(first.getDate() + Math.ceil(daysToCompletion));
+          estCompletion = completionDate.toISOString().slice(0, 10);
+        }
+      }
+
+      result.set(activity.id, { progress, estCompletion });
+    }
+
+    return result;
+  });
 
   async function handleUpdateTarget(activityId: number) {
     error = null;
@@ -131,7 +155,7 @@
       }
 
       editingActivityId = null;
-      dispatch('activityChanged');
+      onActivityChanged();
     } catch (err: any) {
       error = err.message;
     }
@@ -162,7 +186,7 @@
         throw new Error(data.message || 'Failed to delete activity');
       }
 
-      dispatch('activityChanged');
+      onActivityChanged();
     } catch (err: any) {
       error = err.message;
     }
@@ -207,13 +231,13 @@
                 {activity.target_count}
               {/if}
             </td>
-            <td style="padding: 0.5rem;">{activity.target_count > 0 ? activity.target_count - calculateProgress(activity.id, 'all') : ''}</td>
-            <td style="padding: 0.5rem;">{calculateProgress(activity.id, 'all')}</td>
-            <td style="padding: 0.5rem;">{calculateProgress(activity.id, 'year')}</td>
-            <td style="padding: 0.5rem;">{calculateProgress(activity.id, 'month')}</td>
-            <td style="padding: 0.5rem;">{calculateProgress(activity.id, 'week')}</td>
-            <td style="padding: 0.5rem;">{calculateProgress(activity.id, 'day')}</td>
-            <td style="padding: 0.5rem;">{calculateEstimatedCompletion(activity.id)}</td>
+            <td style="padding: 0.5rem;">{activity.target_count > 0 ? activity.target_count - (progressByActivity.get(activity.id)?.progress.all ?? 0) : ''}</td>
+            <td style="padding: 0.5rem;">{progressByActivity.get(activity.id)?.progress.all ?? 0}</td>
+            <td style="padding: 0.5rem;">{progressByActivity.get(activity.id)?.progress.year ?? 0}</td>
+            <td style="padding: 0.5rem;">{progressByActivity.get(activity.id)?.progress.month ?? 0}</td>
+            <td style="padding: 0.5rem;">{progressByActivity.get(activity.id)?.progress.week ?? 0}</td>
+            <td style="padding: 0.5rem;">{progressByActivity.get(activity.id)?.progress.day ?? 0}</td>
+            <td style="padding: 0.5rem;">{progressByActivity.get(activity.id)?.estCompletion ?? ''}</td>
             <td style="padding: 0.5rem;">
               {#if editingActivityId === activity.id}
                 <button onclick={() => handleUpdateTarget(activity.id)}>{$m.updateTarget}</button>
@@ -249,31 +273,31 @@
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.missing}:</span>
-            <span>{activity.target_count > 0 ? activity.target_count - calculateProgress(activity.id, 'all') : ''}</span>
+            <span>{activity.target_count > 0 ? activity.target_count - (progressByActivity.get(activity.id)?.progress.all ?? 0) : ''}</span>
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.all}:</span>
-            <span>{calculateProgress(activity.id, 'all')}</span>
+            <span>{progressByActivity.get(activity.id)?.progress.all ?? 0}</span>
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.year}:</span>
-            <span>{calculateProgress(activity.id, 'year')}</span>
+            <span>{progressByActivity.get(activity.id)?.progress.year ?? 0}</span>
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.month}:</span>
-            <span>{calculateProgress(activity.id, 'month')}</span>
+            <span>{progressByActivity.get(activity.id)?.progress.month ?? 0}</span>
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.week}:</span>
-            <span>{calculateProgress(activity.id, 'week')}</span>
+            <span>{progressByActivity.get(activity.id)?.progress.week ?? 0}</span>
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.day}:</span>
-            <span>{calculateProgress(activity.id, 'day')}</span>
+            <span>{progressByActivity.get(activity.id)?.progress.day ?? 0}</span>
           </div>
           <div class="activity-card-row">
             <span class="activity-card-label">{$m.estCompletion}:</span>
-            <span>{calculateEstimatedCompletion(activity.id)}</span>
+            <span>{progressByActivity.get(activity.id)?.estCompletion ?? ''}</span>
           </div>
           <div style="margin-top: 0.75rem; display: flex; gap: 0.5rem; flex-wrap: wrap;">
             {#if editingActivityId === activity.id}
