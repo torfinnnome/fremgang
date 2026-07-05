@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Chart, registerables } from 'chart.js';
   import { onMount, onDestroy } from 'svelte';
-  import type { Activity } from '../../routes/+page.svelte';
+  import type { Activity } from '$lib/types';
   import { m } from '../paraglide/messages.js';
 
   Chart.register(...registerables);
@@ -45,10 +45,10 @@
     ? events.filter((e) => e.activity_id === activityFilter)
     : events);
 
-  let allActivityNames = $derived(activities.reduce((acc, activity) => {
+  let allActivityNames = $derived(activities.reduce((acc: Record<number, string>, activity) => {
     acc[activity.id] = activity.name;
     return acc;
-  }, {}));
+  }, {} as Record<number, string>));
 
   function setupVolumeChart() {
     if (!volumeChartCanvas) return;

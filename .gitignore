@@ -1,15 +1,15 @@
 # Dependencies
 /node_modules
-/client/node_modules
+/client-svelte/node_modules
 /server/node_modules
 
 # Build artifacts
-/client/build
+/client-svelte/build
 /server/dist
 
 # Environment variables
 .env
-client/.env
+client-svelte/.env
 server/.env
 
 # Databases

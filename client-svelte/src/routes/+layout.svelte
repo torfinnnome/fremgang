@@ -13,7 +13,6 @@
       token.set(storedToken);
     }
 
-    console.log('token in layout:', token);
     const unsubscribe = token.subscribe(value => {
       isAuthenticated.set(!!value);
       if (!value) {
@@ -24,11 +23,9 @@
     return unsubscribe;
   });
 
-  console.log('theme in layout:', theme);
   theme.subscribe(value => {
     if (typeof document !== 'undefined') {
       document.body.className = value;
-      console.log('+layout.svelte: document.body.className set to', value);
     }
   });
 </script>
@@ -40,9 +37,11 @@
 {#if $isAuthenticated}
   <Header />
 
-  <main style="padding: 2rem;" key={$theme}>
-    <slot />
-  </main>
+  {#key $theme}
+    <main style="padding: 2rem;">
+      <slot />
+    </main>
+  {/key}
 {:else}
   <slot />
 {/if}

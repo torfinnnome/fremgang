@@ -7,7 +7,8 @@
   let password = '';
   let error: string | null = null;
 
-  async function handleSubmit() {
+  async function handleSubmit(event: SubmitEvent) {
+    event.preventDefault();
     error = null;
     try {
       const response = await fetch('/api/auth/login', {
@@ -33,7 +34,7 @@
 
 <div class="card" style="max-width: 400px; margin: auto;">
   <h2>Login</h2>
-  <form on:submit|preventDefault={handleSubmit}>
+  <form onsubmit={handleSubmit}>
     <div style="margin-bottom: 1rem;">
       <label for="email">Email Address</label>
       <input

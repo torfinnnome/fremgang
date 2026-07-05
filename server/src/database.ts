@@ -38,6 +38,12 @@ export const initDatabase = () => {
       timestamp TEXT,
       FOREIGN KEY (activity_id) REFERENCES activities (id)
     )`);
+
+    // Indexes for query performance
+    db.run(`CREATE INDEX IF NOT EXISTS idx_activities_user_id ON activities(user_id)`);
+    db.run(`CREATE INDEX IF NOT EXISTS idx_events_activity_id ON events(activity_id)`);
+    db.run(`CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp)`);
+
     console.log('Database initialized.');
   });
 };

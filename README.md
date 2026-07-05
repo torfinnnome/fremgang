@@ -37,6 +37,12 @@ Follow these steps to set up and run the project locally.
 -   Node.js (LTS version recommended)
 -   npm (Node Package Manager)
 
+### Environment Variables
+
+-   `JWT_SECRET` (**required in production**): Secret used to sign authentication tokens. Generate a strong random string, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. In development, if unset, an ephemeral random secret is generated automatically (logins will not survive restarts).
+-   `DB_PATH` (optional): Path to the SQLite database file. Defaults to `db.sqlite`.
+-   `PORT` (optional): Server port. Defaults to `3010`.
+
 ### Installation
 
 1.  **Clone the repository:**
@@ -103,6 +109,9 @@ The application can be run in a container using Podman. The SQLite database is s
 # Build the image
 podman build -t fremgang .
 
+# Set a strong JWT secret first
+export JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+
 # Run using podman-compose (recommended, persists DB data)
 podman-compose -f podman-compose.yml up -d
 ```
@@ -113,6 +122,7 @@ podman-compose -f podman-compose.yml up -d
 podman run -d --name fremgang -p 3010:3010 \
   -v fremgang-data:/app/data \
   -e DB_PATH=/app/data/db.sqlite \
+  -e JWT_SECRET=your-secret-here \
   fremgang
 ```
 

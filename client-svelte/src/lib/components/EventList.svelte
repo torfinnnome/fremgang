@@ -1,6 +1,6 @@
 <script lang="ts">
   import { authFetch } from '$lib/auth';
-  import type { Activity } from '../../routes/+page.svelte';
+  import type { Activity } from '$lib/types';
   import { m } from '../paraglide/messages.js';
 
   let {
@@ -57,7 +57,7 @@
   function handleEditClick(event: any) {
     editingEventId = event.id;
     editReps = event.count;
-    editTimestamp = event.timestamp.slice(0, 16); // Format for datetime-local input
+    editTimestamp = event.timestamp.slice(0, 16).replace(' ', 'T'); // Format for datetime-local input
     editActivityId = event.activity_id;
   }
 

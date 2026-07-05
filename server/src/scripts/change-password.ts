@@ -1,5 +1,5 @@
 import bcrypt from 'bcrypt';
-import { db } from '../database';
+import { db, initDatabase } from '../database';
 
 const changePassword = async () => {
   const args = process.argv.slice(2);
@@ -7,6 +7,8 @@ const changePassword = async () => {
     console.error('Usage: npm run change-password -- <email> <new-password>');
     process.exit(1);
   }
+
+  initDatabase();
 
   const [email, newPassword] = args;
 

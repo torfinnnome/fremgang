@@ -1,25 +1,19 @@
 <script lang="ts">
-  import { authFetch } from '$lib/auth';
-  import { get } from 'svelte/store';
-  import { token } from '$lib/auth';
   import Papa from 'papaparse';
   import { m } from '../paraglide/messages.js';
+  import type { TrainingEvent } from '$lib/types';
 
-  export let activities: { id: number; name: string }[] = [];
+  let { activities, events = [] }: {
+    activities: { id: number; name: string }[];
+    events?: TrainingEvent[];
+  } = $props();
 
-  let error: string | null = null;
+  let error: string | null = $state(null);
 
-  async function exportToCsv() {
+  function exportToCsv() {
     error = null;
     try {
-      const response = await authFetch('/api/events/all');
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.message || 'Failed to fetch events');
-      }
-      const events = await response.json();
-
-      const dataToExport = events.map((event: any) => ({
+      const dataToExport = events.map((event) => ({
         activity_name: activities.find(a => a.id === event.activity_id)?.name || 'Unknown',
         count: event.count,
         timestamp: event.timestamp,
@@ -39,7 +33,7 @@
   }
 </script>
 
-<button on:click={exportToCsv} style="padding: 0.5rem;">
+<button onclick={exportToCsv} style="padding: 0.5rem;">
   {$m.exportCSV}
 </button>
 

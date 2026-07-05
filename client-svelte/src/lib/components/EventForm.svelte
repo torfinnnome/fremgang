@@ -1,8 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
   import { authFetch } from '$lib/auth';
-  import { get } from 'svelte/store';
-  import { token } from '$lib/auth';
   import { m } from '../paraglide/messages.js';
 
   export let activities: { id: number; name: string; target_count: number }[] = [];
@@ -117,13 +115,13 @@
         placeholder="0"
       />
 
-      <button on:click={handleAddNewActivity}>{$m.addActivity}</button>
-      <button on:click={() => showNewActivityForm = false}>{$m.cancel}</button>
+      <button onclick={handleAddNewActivity}>{$m.addActivity}</button>
+      <button onclick={() => showNewActivityForm = false}>{$m.cancel}</button>
     </div>
   {:else}
     <div class="log-event-form">
       <label for="activitySelect">{$m.selectActivity}</label>
-      <select id="activitySelect" on:change={handleActivitySelect}>
+      <select id="activitySelect" onchange={handleActivitySelect}>
         <option value="">-- {$m.selectActivity} --</option>
         {#each activities as activity}
           <option value={activity.id}>{activity.name}</option>
@@ -134,7 +132,7 @@
       <label for="reps">{$m.reps}</label>
       <input type="number" id="reps" bind:value={reps} placeholder="0" inputmode="numeric" pattern="[0-9]*" />
 
-      <button on:click={handleLogEvent}>{$m.logEvent}</button>
+      <button onclick={handleLogEvent}>{$m.logEvent}</button>
     </div>
   {/if}
 </div>

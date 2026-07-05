@@ -7,22 +7,9 @@
   import ActivityProgress from '$lib/components/ActivityProgress.svelte';
   import ExportButton from '$lib/components/ExportButton.svelte';
   import { m } from '$lib/paraglide/messages.js';
-
-  export type Activity = {
-    id: number;
-    name: string;
-    target_count: number;
-  };
-
-  export type TrainingEvent = {
-    id: number;
-    activity_id: number;
-    count: number;
-    timestamp: string;
-  };
+  import type { Activity, TrainingEvent } from '$lib/types';
 
   let activities: Activity[] = [];
-  let events: TrainingEvent[] = [];
   let allEvents: TrainingEvent[] = [];
   let loading = true;
   let error: string | null = null;
@@ -54,7 +41,6 @@
 
       activities = await activitiesRes.json();
       allEvents = await eventsRes.json();
-      events = allEvents; // Keep events in sync for now
       currentPage = 1; // Reset to first page when data changes
     } catch (err: any) {
       console.error('Error fetching data:', err);

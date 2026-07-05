@@ -17,18 +17,26 @@ const run = (sql: string, params?: any[]) =>
 
 const close = promisify(db.close.bind(db));
 
-// Convert UTC timestamp to local (Swedish locale -> ISO-like)
+// Convert UTC timestamp to local ISO-like with 'T' separator (no timezone suffix),
+// so JS Date parses it as local time across all browsers (incl. Safari).
 function convertUtcToLocal(utcTimestamp: string): string {
+  // Already-migrated local format with space separator: normalize to 'T'
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(utcTimestamp)) {
+    return utcTimestamp.replace(' ', 'T');
+  }
   const date = new Date(utcTimestamp);
-  return date.toLocaleString('sv-SE'); // 'YYYY-MM-DD HH:mm:ss'
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 (async () => {
   try {
     const rows = await all("SELECT id, timestamp FROM events");
-    const updates = rows.filter(
-      (r) => r.timestamp.endsWith('Z') || r.timestamp.includes('+') || r.timestamp.includes('-')
-    );
+    // Migrate UTC timestamps (end with 'Z') and legacy space-separated local timestamps
+    const updates = rows.filter((r) => {
+      const t = r.timestamp;
+      return t.endsWith('Z') || /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(t);
+    });
 
     if (updates.length === 0) {
       console.log("No UTC timestamps found. Nothing to update.");

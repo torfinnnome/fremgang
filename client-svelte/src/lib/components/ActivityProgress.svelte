@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
   import { authFetch } from '$lib/auth';
-  import type { Activity, TrainingEvent } from '../routes/+page.svelte';
+  import type { Activity, TrainingEvent } from '$lib/types';
   import { m } from '../paraglide/messages.js';
 
   export let activities: Activity[] = [];

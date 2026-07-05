@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import path from 'path';
 import { db, initDatabase } from './database';
 import http from 'http';
+import crypto from 'crypto';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 
@@ -26,12 +27,28 @@ app.use(
   })
 );
 
-const JWT_SECRET = 'asdfdslhaksdg.-asdf--asdfasdfads5252-sg'; // In production, use an environment variable
+// Stricter rate limit for auth endpoints to mitigate brute-force attacks
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many attempts, please try again later.' },
+});
+
+const jwtSecret = process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? '' : crypto.randomBytes(32).toString('hex'));
+if (!jwtSecret) {
+  console.error('FATAL: JWT_SECRET environment variable is required in production.');
+  process.exit(1);
+}
+if (!process.env.JWT_SECRET && process.env.NODE_ENV !== 'production') {
+  console.warn('JWT_SECRET not set: using an ephemeral random secret for development. Logins will not survive restarts.');
+}
 
 // --- AUTHENTICATION ROUTES ---
 
 // Register a new user
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', authLimiter, async (req, res) => {
   const { email, password } = req.body;
 
   if (!email || !password) {
@@ -63,7 +80,7 @@ interface User {
 }
 
 // Login a user
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', authLimiter, (req, res) => {
   const { email, password } = req.body;
 
   if (!email || !password) {
@@ -79,13 +96,17 @@ app.post('/api/auth/login', (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password_hash);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
+    try {
+      const isMatch = await bcrypt.compare(password, user.password_hash);
+      if (!isMatch) {
+        return res.status(401).json({ message: 'Invalid credentials' });
+      }
 
-    const token = jwt.sign({ userId: user.id }, JWT_SECRET, { expiresIn: '30d' });
-    res.json({ message: 'Logged in successfully', token });
+      const token = jwt.sign({ userId: user.id }, jwtSecret, { expiresIn: '30d' });
+      res.json({ message: 'Logged in successfully', token });
+    } catch (error) {
+      return res.status(500).json({ message: 'Server error while verifying password' });
+    }
   });
 });
 
@@ -101,12 +122,31 @@ const authenticateToken = (req: AuthenticatedRequest, res: express.Response, nex
 
   if (token == null) return res.sendStatus(401); // if there isn't any token
 
-  jwt.verify(token, JWT_SECRET, (err: any, user: any) => {
+  jwt.verify(token, jwtSecret, (err: any, user: any) => {
     if (err) return res.sendStatus(403);
     req.user = user;
     next();
   });
 };
+
+// Promisified DB helpers (used for transactions)
+function dbRun(sql: string, params: any[] = []): Promise<{ lastID: number; changes: number }> {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, function (err) {
+      if (err) reject(err);
+      else resolve({ lastID: this.lastID, changes: this.changes });
+    });
+  });
+}
+
+function dbGet<T = any>(sql: string, params: any[] = []): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    db.get(sql, params, (err, row) => {
+      if (err) reject(err);
+      else resolve(row as T);
+    });
+  });
+}
 
 
 // --- API ROUTES (Protected) ---
@@ -171,44 +211,33 @@ app.put('/api/activities/:id', authenticateToken, (req: AuthenticatedRequest, re
   });
 });
 
-// Delete an activity
-app.delete('/api/activities/:id', authenticateToken, (req: AuthenticatedRequest, res) => {
+// Delete an activity (and its events) atomically
+app.delete('/api/activities/:id', authenticateToken, async (req: AuthenticatedRequest, res) => {
   const activityId = req.params.id;
   const userId = req.user!.userId;
 
-  // Verify that the activity belongs to the user
-  const verifySql = "SELECT id FROM activities WHERE id = ? AND user_id = ?";
-  db.get(verifySql, [activityId, userId], (err, activity) => {
-    if (err) {
-      return res.status(500).json({ message: "Database error", error: err.message });
-    }
+  try {
+    const activity = await dbGet<{ id: number }>(
+      "SELECT id FROM activities WHERE id = ? AND user_id = ?",
+      [activityId, userId]
+    );
     if (!activity) {
       return res.status(403).json({ message: "Forbidden: Activity does not belong to the user" });
     }
 
-    // Start a transaction to ensure both deletions are atomic
-    db.serialize(() => {
-      db.run("BEGIN TRANSACTION;");
-
-      const deleteEventsSql = "DELETE FROM events WHERE activity_id = ?";
-      db.run(deleteEventsSql, [activityId], (err) => {
-        if (err) {
-          db.run("ROLLBACK;");
-          return res.status(500).json({ message: "Database error deleting events", error: err.message });
-        }
-
-        const deleteActivitySql = "DELETE FROM activities WHERE id = ?";
-        db.run(deleteActivitySql, [activityId], function (err) {
-          if (err) {
-            db.run("ROLLBACK;");
-            return res.status(500).json({ message: "Database error deleting activity", error: err.message });
-          }
-          db.run("COMMIT;");
-          res.json({ message: "Activity and associated events deleted", changes: this.changes });
-        });
-      });
-    });
-  });
+    try {
+      await dbRun("BEGIN TRANSACTION");
+      await dbRun("DELETE FROM events WHERE activity_id = ?", [activityId]);
+      const result = await dbRun("DELETE FROM activities WHERE id = ?", [activityId]);
+      await dbRun("COMMIT");
+      res.json({ message: "Activity and associated events deleted", changes: result.changes });
+    } catch (err: any) {
+      await dbRun("ROLLBACK").catch(() => {});
+      return res.status(500).json({ message: "Database error during deletion", error: err.message });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ message: "Database error", error: err.message });
+  }
 });
 
 // Get all events for a user, with pagination

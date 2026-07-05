@@ -1,6 +1,5 @@
 <script lang="ts">
   import { theme, isAuthenticated } from '$lib/stores';
-  import { get } from 'svelte/store';
   import { m, setLocale, getLocale } from '../paraglide/messages.js';
 
   function toggleTheme() {
@@ -32,18 +31,18 @@
     </a>
   </div>
   <div class="header-controls">
-    <select on:change={handleLanguageChange} value={getLocale()} style="padding: 0.5rem;">
+    <select onchange={handleLanguageChange} value={getLocale()} style="padding: 0.5rem;">
       <option value="en">English</option>
       <option value="no">Norsk</option>
       <option value="es">Español</option>
     </select>
 
-    <button on:click={toggleTheme} style="padding: 0.5rem;">
+    <button onclick={toggleTheme} style="padding: 0.5rem;">
       {$theme === 'light' ? $m.darkMode : $m.lightMode}
     </button>
 
-    {#if get(isAuthenticated)}
-      <button on:click={logout} style="padding: 0.5rem;">
+    {#if $isAuthenticated}
+      <button onclick={logout} style="padding: 0.5rem;">
         {$m.logout}
       </button>
     {/if}

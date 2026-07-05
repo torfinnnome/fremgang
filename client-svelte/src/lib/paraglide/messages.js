@@ -34,6 +34,9 @@ export function getLocale() {
   return get(currentLocale);
 }
 
+/**
+ * @param {string} locale
+ */
 export function setLocale(locale) {
   currentLocale.set(locale);
   // Store the locale preference in localStorage
@@ -43,5 +46,6 @@ export function setLocale(locale) {
 }
 
 export const m = derived(currentLocale, ($currentLocale) => {
-  return translations[$currentLocale] || translations.en;
+  const map = /** @type {Record<string, typeof enMessages>} */ (translations);
+  return map[$currentLocale] || translations.en;
 });
