@@ -134,6 +134,76 @@ The application will be accessible at `http://localhost:3010`.
 podman-compose -f podman-compose.yml down
 ```
 
+### Systemd Service with Podman Quadlet
+
+Podman Quadlets are a simple, declarative way to define containers as systemd services. The Quadlet files are translated into proper systemd units automatically. This approach uses rootless podman — no sudo required.
+
+**1. Build the image:**
+
+```bash
+podman build -t fremgang .
+```
+
+**2. Create the Quadlet directory:**
+
+```bash
+mkdir -p ~/.config/containers/systemd
+```
+
+**3. Create the container Quadlet:**
+
+```bash
+cat > ~/.config/containers/systemd/fremgang.container << 'EOF'
+[Unit]
+Description=Fremgang Training Tracker
+After=network-online.target
+
+[Container]
+Image=localhost/fremgang:latest
+PublishPort=3010:3010
+Volume=fremgang-data:/app/data
+Environment=DB_PATH=/app/data/db.sqlite
+EnvironmentFile=/path/to/fremgang/.env
+
+[Install]
+WantedBy=default.target
+EOF
+```
+
+Replace `/path/to/fremgang/.env` with the absolute path to your project's `.env` file. The `JWT_SECRET` from that file will be passed to the container automatically. The `fremgang-data` volume will be created on first run.
+
+**4. Enable lingering (so it starts at boot, not just at login):**
+
+```bash
+loginctl enable-linger $USER
+```
+
+**5. Start the service:**
+
+```bash
+systemctl --user daemon-reexec
+systemctl --user start fremgang.service
+```
+
+Note: The service name is `fremgang.service` (not `fremgang.container.service`). Generated Quadlet units cannot be `enable`d — the `[Install]` section in the Quadlet handles automatic starting.
+
+**6. Verify:**
+
+```bash
+systemctl --user status fremgang.service
+```
+
+The container starts at boot and restarts on failure. The SQLite database persists in the `fremgang-data` volume.
+
+**Manage the service:**
+
+```bash
+systemctl --user stop fremgang.service
+systemctl --user start fremgang.service
+systemctl --user restart fremgang.service
+journalctl --user -u fremgang.service -f
+```
+
 ### CLI Password Change
 
 To change a user's password via the command line:
